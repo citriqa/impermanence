@@ -36,6 +36,8 @@ let
     any
     id
     head
+    hasPrefix
+    stringLength
     ;
 
   inherit (utils)
@@ -786,11 +788,27 @@ in
             '';
             fileSystems =
               let
-                persistentStoragePaths = unique (catAttrs "persistentStoragePath" directories);
-                all = config.fileSystems // config.virtualisation.fileSystems;
-                matchFileSystems = fs: attrValues (filterAttrs (_: v: v.mountPoint or null == fs) all);
+                persistentStoragePaths = unique (catAttrs "persistentStoragePath" neededForBootDirs);
+                all = attrValues (config.fileSystems // config.virtualisation.fileSystems);
+                # The file system a storage path lives on is the one
+                # mounted at the longest prefix of it: a storage path is
+                # often a directory or subvolume inside a mount (e.g.
+                # /vol/acting inside /vol) rather than a mount point
+                # itself. Matching mount points exactly found no file
+                # system for such paths, so the directories were created
+                # in the initrd's own tmpfs and lost.
+                containingFileSystem = storagePath:
+                  let
+                    contains = fs:
+                      fs.mountPoint == storagePath
+                      || fs.mountPoint == "/"
+                      || hasPrefix "${fs.mountPoint}/" storagePath;
+                    candidates = filter contains all;
+                    longer = a: b: if stringLength b.mountPoint > stringLength a.mountPoint then b else a;
+                  in
+                  optional (candidates != [ ]) (foldl' longer (head candidates) candidates);
               in
-              concatMap matchFileSystems persistentStoragePaths;
+              unique (concatMap containingFileSystem persistentStoragePaths);
             deviceUnits = unique
               (concatMap
                 (fs:
