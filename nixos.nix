@@ -1,4 +1,4 @@
-{ pkgs, config, lib, utils, ... }:
+{ pkgs, config, options, lib, utils, ... }:
 
 let
   inherit (lib)
@@ -725,6 +725,13 @@ in
         # persisted but not created in persistent storage.
         boot.initrd =
           let
+            # NixOS 26.11 removed scripted stage 1 together with the
+            # boot.initrd.systemd.enable option; reading the removed
+            # option's value throws, so check that it still exists
+            # (removed options are made invisible) before reading it.
+            scriptedStage1 =
+              options.boot.initrd.systemd.enable.visible or true
+              && !config.boot.initrd.systemd.enable;
             neededForBootFs = catAttrs "mountPoint" (filter fsNeededForBoot (attrValues config.fileSystems));
             neededForBootDirs = filter (dir: elem dir.dirPath neededForBootFs) directories;
             getDevice = fs:
@@ -785,7 +792,7 @@ in
             '';
           in
           {
-            systemd.services = mkIf config.boot.initrd.systemd.enable {
+            systemd.services = mkIf (!scriptedStage1) {
               create-needed-for-boot-dirs = {
                 wantedBy = [ "initrd-root-device.target" ];
                 requires = deviceUnits;
@@ -796,7 +803,7 @@ in
                 script = createNeededForBootDirs;
               };
             };
-            postResumeCommands = mkIf (!config.boot.initrd.systemd.enable)
+            postResumeCommands = mkIf scriptedStage1
               (mkAfter createNeededForBootDirs);
           };
       }
