@@ -252,6 +252,13 @@
       manager. If enabled, it sets the mount option ~x-gvfs-hide~
       on all the bind mounts.
 
+    - ~volatile~ marks the storage location as volatile, i.e. its
+      contents don't survive a reboot - for example a directory on
+      a tmpfs, used to keep runtime state out of a wiped-but-snapshotted
+      root. Missing source directories are then expected on every
+      boot and are created without the warning that otherwise
+      indicates lost persistent data. Defaults to ~false~.
+
     - ~directories~ are all directories you want to bind mount to
       persistent storage. A directory can be represented either as a
       string, simply denoting its path, or as a submodule. The
