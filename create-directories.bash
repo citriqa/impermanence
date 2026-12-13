@@ -28,8 +28,8 @@ trap 'echo Error when executing ${BASH_COMMAND} at line ${LINENO}! >&2' ERR
 #   3. Copy the mode of the source path to the target path
 
 # Get inputs from command line arguments
-if [[ $# != 6 ]]; then
-    printf "Error: 'create-directories.bash' requires *six* args.\n" >&2
+if [[ $# != 7 ]]; then
+    printf "Error: 'create-directories.bash' requires *seven* args.\n" >&2
     exit 1
 fi
 sourceBase="$1"
@@ -38,16 +38,19 @@ user="$3"
 group="$4"
 mode="$5"
 debug="$6"
+volatile="$7"
 
 if (( debug )); then
     set -o xtrace
 fi
 
 # check that the source exists and warn the user if it doesn't, then
-# create them with the specified permissions
+# create them with the specified permissions. Volatile storage starts
+# out empty on every boot, so a missing source there is expected and
+# warning about it would bury the warnings that do point at lost data.
 realSource="$(realpath -m "$sourceBase$target")"
 if [[ ! -d $realSource ]]; then
-    printf "Warning: Source directory '%s' does not exist; it will be created for you with the following permissions: owner: '%s:%s', mode: '%s'.\n" "$realSource" "$user" "$group" "$mode"
+    (( volatile )) || printf "Warning: Source directory '%s' does not exist; it will be created for you with the following permissions: owner: '%s:%s', mode: '%s'.\n" "$realSource" "$user" "$group" "$mode"
     mkdir --mode="$mode" "$realSource"
     chown "$user:$group" "$realSource"
 fi

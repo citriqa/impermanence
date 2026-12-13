@@ -135,6 +135,16 @@ in
                       to.
                     '';
                   };
+                  volatile = mkOption {
+                    type = bool;
+                    default = config.volatile;
+                    defaultText = "environment.persistence.‹name›.volatile";
+                    internal = true;
+                    description = ''
+                      Whether the storage the file or directory is
+                      placed in is volatile.
+                    '';
+                  };
                 };
               };
               dirPermsOpts = {
@@ -443,6 +453,20 @@ in
                       Enable non-critical warnings.
                     '';
                   };
+
+                  volatile = mkOption {
+                    type = bool;
+                    default = false;
+                    example = true;
+                    description = ''
+                      Whether the storage path is volatile, i.e. its
+                      contents don't survive a reboot (for example a
+                      directory on a tmpfs). Missing source
+                      directories are then expected on every boot, so
+                      they are created without the warning that
+                      otherwise points at lost persistent data.
+                    '';
+                  };
                 };
               config =
                 let
@@ -549,6 +573,7 @@ in
               , group
               , mode
               , enableDebugging
+              , volatile
               , ...
               }:
               let
@@ -559,6 +584,7 @@ in
                   group
                   mode
                   enableDebugging
+                  volatile
                 ];
               in
               ''
@@ -596,7 +622,7 @@ in
                           user = dir.user;
                           group = dir.group;
                           inherit defaultPerms;
-                          inherit (dir) persistentStoragePath enableDebugging;
+                          inherit (dir) persistentStoragePath enableDebugging volatile;
                         };
                       in
                       if dir.home != null then
@@ -621,7 +647,7 @@ in
                           dirPath = dir.persistentStoragePath;
                           persistentStoragePath = "";
                           home = null;
-                          inherit (dir) defaultPerms enableDebugging;
+                          inherit (dir) defaultPerms enableDebugging volatile;
                           inherit (dir.defaultPerms) user group mode;
                         };
                       in
@@ -649,7 +675,7 @@ in
                           concatPaths [ dir.home path ]
                         else
                           path;
-                      inherit (dir) persistentStoragePath home enableDebugging;
+                      inherit (dir) persistentStoragePath home enableDebugging volatile;
                       inherit (dir.defaultPerms) user group mode;
                     };
                     # Create new directory items for all parent
