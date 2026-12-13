@@ -36,8 +36,10 @@ let
     any
     id
     head
+    last
     hasPrefix
     stringLength
+    optionalAttrs
     ;
 
   inherit (utils)
@@ -56,10 +58,14 @@ let
   users = config.users.users;
   allPersistentStoragePaths = zipAttrsWith (_name: flatten) (filter (v: v.enable) (attrValues cfg));
   inherit (allPersistentStoragePaths) files directories;
-  mountFile = pkgs.runCommand "impermanence-mount-file" { buildInputs = [ pkgs.bash ]; } ''
-    cp ${./mount-file.bash} $out
-    patchShebangs $out
-  '';
+
+  # Only used to refuse scripted stage 1. NixOS 26.11 removed it
+  # together with the boot.initrd.systemd.enable option; reading the
+  # removed option's value throws, so check that it still exists
+  # (removed options are made invisible) before reading it.
+  scriptedStage1 =
+    options.boot.initrd.systemd.enable.visible or true
+    && !config.boot.initrd.systemd.enable;
 
   defaultPerms = {
     mode = "0755";
@@ -67,22 +73,98 @@ let
     group = "root";
   };
 
-  # Create fileSystems bind mount entry.
-  mkBindMountNameValuePair = { dirPath, persistentStoragePath, hideMount, ... }: {
-    name = concatPaths [ "/" dirPath ];
-    value = {
-      device = concatPaths [ persistentStoragePath dirPath ];
-      fsType = "none";
-      noCheck = true;
-      options = [ "bind" "X-fstrim.notrim" ]
-        ++ optional hideMount "x-gvfs-hide";
-      depends = [ persistentStoragePath ];
-    };
-  };
+  # Every persisted directory and file is a bind mount from its
+  # persistent storage, made by a mount unit: systemd orders a mount
+  # unit after the mounts of its own path and of its source, so a file
+  # is never mounted before the directory containing it, which would
+  # then cover it.
+  dirMounts = map (d: { path = concatPaths [ "/" d.dirPath ]; isFile = false; inherit (d) persistentStoragePath hideMount volatile; }) directories;
+  fileMounts = map (f: { path = concatPaths [ "/" f.filePath ]; isFile = true; inherit (f) persistentStoragePath hideMount volatile; }) files;
+  persistMounts = dirMounts ++ fileMounts;
 
-  # Create all fileSystems bind mount entries for a specific
-  # persistent storage path.
-  bindMounts = listToAttrs (map mkBindMountNameValuePair directories);
+  # Directories are file system entries.
+  bindMounts = listToAttrs (map
+    (m: {
+      name = m.path;
+      value = {
+        device = concatPaths [ m.persistentStoragePath m.path ];
+        fsType = "none";
+        noCheck = true;
+        options = [ "bind" "X-fstrim.notrim" ]
+          ++ optional m.hideMount "x-gvfs-hide";
+        depends = [ m.persistentStoragePath ];
+      };
+    })
+    dirMounts);
+
+  # A bind mount unit for a persisted path below root ("/", or
+  # "/sysroot" in the initrd). It is conditional on its source, which
+  # file system entries cannot be: systemd creates a missing bind mount
+  # source as a directory, with default permissions. That would
+  # permanently turn a persisted file into a directory if its creation
+  # ever failed; skipped, the path is visibly not persisted instead.
+  # Files are always mounted by these units, directories only in the
+  # initrd.
+  mkBindMountUnit = root: m:
+    let
+      what = concatPaths [ root m.persistentStoragePath m.path ];
+    in
+    {
+      inherit what;
+      where = concatPaths [ root m.path ];
+      type = "none";
+      options = concatStringsSep "," ([ "bind" ] ++ optional m.hideMount "x-gvfs-hide");
+      unitConfig.ConditionPathExists = what;
+    };
+
+  # Which persisted paths can already be mounted in the initrd. NixOS
+  # mounts file systems needed for boot there; a persisted path
+  # qualifies too when everything mounted on its ancestors, and on its
+  # source's ancestors, is mounted in the initrd. Mounting it there,
+  # before NixOS activation runs, means nothing - activation included -
+  # sees the path before it is in place. Volatile storage is only
+  # populated by activation, so its mounts stay in stage 2.
+  fsByMountPoint = listToAttrs (map (fs: { name = fs.mountPoint; value = fs; }) (attrValues config.fileSystems));
+  persistMountByPath = listToAttrs (map (m: { name = m.path; value = m; }) persistMounts);
+  inInitrdFstab = path: fsByMountPoint ? ${path} && fsNeededForBoot fsByMountPoint.${path};
+  hasInitrdMountUnit = m:
+    !m.volatile
+    && !(inInitrdFstab m.path)
+    && availableInInitrd m.path
+    && availableInInitrd (concatPaths [ m.persistentStoragePath m.path ]);
+  mountedInInitrd = path:
+    if persistMountByPath ? ${path} then
+      inInitrdFstab path || hasInitrdMountUnit persistMountByPath.${path}
+    else if fsByMountPoint ? ${path} then
+      inInitrdFstab path
+    else
+      # Not a mount point: nothing to wait for.
+      true;
+  availableInInitrd = path: all mountedInInitrd (parentsOf path);
+
+  mkInitrdBindMount = m:
+    let
+      unit = mkBindMountUnit "/sysroot" m;
+      # Mounts made by these units are conditional, so a unit must also
+      # check that the nearest one above it took place; otherwise it
+      # would mount into the directory that one was meant to cover.
+      conditionalAncestors = filter
+        (p: persistMountByPath ? ${p} && hasInitrdMountUnit persistMountByPath.${p})
+        (parentsOf m.path);
+    in
+    unit // {
+      # Wanted, not required: a mount that fails here is retried by its
+      # stage 2 unit instead of stopping the boot. A source that does
+      # not exist yet is left to activation to create, with the declared
+      # type and permissions, and to the stage 2 unit to mount.
+      wantedBy = [ "initrd-fs.target" ];
+      before = [ "initrd-fs.target" ];
+      unitConfig = unit.unitConfig // {
+        DefaultDependencies = false;
+      } // optionalAttrs (conditionalAncestors != [ ]) {
+        ConditionPathIsMountPoint = concatPaths [ "/sysroot" (last conditionalAncestors) ];
+      };
+    };
 in
 {
   options = {
@@ -182,6 +264,16 @@ in
                     type = str;
                     description = ''
                       The path to the file.
+                    '';
+                  };
+                  hideMount = mkOption {
+                    type = bool;
+                    default = config.hideMounts;
+                    defaultText = "environment.persistence.‹name›.hideMounts";
+                    example = true;
+                    description = ''
+                      Whether to hide the bind mount from showing up
+                      as a mounted drive.
                     '';
                   };
                   parentDirectory =
@@ -521,42 +613,16 @@ in
   config = mkIf (allPersistentStoragePaths != { })
     (mkMerge [
       {
-        systemd.services =
-          let
-            mkPersistFileService = { filePath, persistentStoragePath, enableDebugging, ... }:
-              let
-                targetFile = escapeShellArg (concatPaths [ persistentStoragePath filePath ]);
-                mountPoint = escapeShellArg filePath;
-              in
-              {
-                "persist-${escapeSystemdPath targetFile}" = {
-                  description = "Bind mount or link ${targetFile} to ${mountPoint}";
-                  wantedBy = [ "local-fs.target" ];
-                  before = [ "local-fs.target" ];
-                  path = [ pkgs.util-linux ];
-                  unitConfig.DefaultDependencies = false;
-                  serviceConfig = {
-                    Type = "oneshot";
-                    RemainAfterExit = true;
-                    ExecStart = "${mountFile} ${mountPoint} ${targetFile} ${escapeShellArg enableDebugging}";
-                    ExecStop = pkgs.writeShellScript "unbindOrUnlink-${escapeSystemdPath targetFile}" ''
-                      set -eu
-                      if [[ -L ${mountPoint} ]]; then
-                          rm ${mountPoint}
-                      else
-                          umount ${mountPoint}
-                          rm ${mountPoint}
-                      fi
-                    '';
-                  };
-                };
-              };
-          in
-          foldl' recursiveUpdate { } (map mkPersistFileService files);
-
-        fileSystems = mkIf (directories != [ ]) bindMounts;
+        fileSystems = mkIf (dirMounts != [ ]) bindMounts;
         # So the mounts still make it into a VM built from `system.build.vm`
-        virtualisation.fileSystems = mkIf (directories != [ ]) bindMounts;
+        virtualisation.fileSystems = mkIf (dirMounts != [ ]) bindMounts;
+
+        systemd.mounts = map
+          (m: mkBindMountUnit "/" m // {
+            wantedBy = [ "local-fs.target" ];
+            before = [ "local-fs.target" ];
+          })
+          fileMounts;
 
         system.activationScripts =
           let
@@ -713,25 +779,33 @@ in
                 exit $_status
               '';
 
-            mkPersistFile = { filePath, persistentStoragePath, enableDebugging, ... }:
-              let
-                mountPoint = filePath;
-                targetFile = concatPaths [ persistentStoragePath filePath ];
-                args = escapeShellArgs [
-                  mountPoint
-                  targetFile
-                  enableDebugging
-                ];
-              in
+            createFile = pkgs.runCommand "impermanence-create-file" { buildInputs = [ pkgs.bash ]; } ''
+              cp ${./create-file.bash} $out
+              patchShebangs $out
+            '';
+
+            # A file is owned by the owner of the directory it is
+            # placed in: the user for files in a home directory, root
+            # otherwise.
+            mkFile = { filePath, persistentStoragePath, parentDirectory, enableDebugging, volatile, ... }:
               ''
-                ${mountFile} ${args}
+                ${createFile} ${escapeShellArgs [
+                  persistentStoragePath
+                  filePath
+                  parentDirectory.user
+                  parentDirectory.group
+                  enableDebugging
+                  volatile
+                ]}
               '';
 
-            persistFileScript =
-              pkgs.writeShellScript "impermanence-persist-files" ''
+            # Build an activation script which creates all persistent
+            # storage files we want to bind mount that don't exist yet.
+            fileCreationScript =
+              pkgs.writeShellScript "impermanence-run-create-files" ''
                 _status=0
                 trap "_status=1" ERR
-                ${concatMapStrings mkPersistFile files}
+                ${concatMapStrings mkFile files}
                 exit $_status
               '';
           in
@@ -740,9 +814,9 @@ in
               deps = [ "users" "groups" ];
               text = "${dirCreationScript}";
             };
-            "persist-files" = {
+            "createPersistentStorageFiles" = {
               deps = [ "createPersistentStorageDirs" ];
-              text = "${persistFileScript}";
+              text = "${fileCreationScript}";
             };
           };
 
@@ -753,13 +827,6 @@ in
         # persisted but not created in persistent storage.
         boot.initrd =
           let
-            # NixOS 26.11 removed scripted stage 1 together with the
-            # boot.initrd.systemd.enable option; reading the removed
-            # option's value throws, so check that it still exists
-            # (removed options are made invisible) before reading it.
-            scriptedStage1 =
-              options.boot.initrd.systemd.enable.visible or true
-              && !config.boot.initrd.systemd.enable;
             neededForBootFs = catAttrs "mountPoint" (filter fsNeededForBoot (attrValues config.fileSystems));
             # Compare normalised paths: mount points have no trailing
             # slash, while dirPath keeps whatever the user wrote, and a
@@ -792,7 +859,10 @@ in
             fileSystems =
               let
                 persistentStoragePaths = unique (catAttrs "persistentStoragePath" neededForBootDirs);
-                all = attrValues (config.fileSystems // config.virtualisation.fileSystems);
+                # virtualisation.fileSystems is untyped outside VMs, so
+                # its entries lack the mountPoint their name provides.
+                all = mapAttrsToList (name: fs: fs // { mountPoint = fs.mountPoint or name; })
+                  (config.fileSystems // config.virtualisation.fileSystems);
                 # The file system a storage path lives on is the one
                 # mounted at the longest prefix of it: a storage path is
                 # often a directory or subvolume inside a mount (e.g.
@@ -839,7 +909,8 @@ in
             '';
           in
           {
-            systemd.services = mkIf (!scriptedStage1) {
+            systemd.mounts = map mkInitrdBindMount (filter hasInitrdMountUnit persistMounts);
+            systemd.services = {
               create-needed-for-boot-dirs = {
                 wantedBy = [ "initrd-root-device.target" ];
                 requires = deviceUnits;
@@ -850,8 +921,6 @@ in
                 script = createNeededForBootDirs;
               };
             };
-            postResumeCommands = mkIf scriptedStage1
-              (mkAfter createNeededForBootDirs);
           };
       }
 
@@ -882,6 +951,19 @@ in
                 (n: v: (v.home != config.users.users.${n}.home));
           in
           [
+            {
+              # Persisted paths that must be in place before systemd
+              # starts on the real root (e.g. /etc/machine-id) are
+              # mounted by initrd mount units, which scripted stage 1
+              # does not run; in stage 2 they would be mounted too late.
+              assertion = !scriptedStage1;
+              message = ''
+                environment.persistence:
+                    Requires systemd in stage 1; set
+                    boot.initrd.systemd.enable = true (the default since
+                    NixOS 26.05).
+              '';
+            }
             {
               # Assert that all persistent storage volumes we use are
               # marked with neededForBoot.
