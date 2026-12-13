@@ -761,7 +761,10 @@ in
               options.boot.initrd.systemd.enable.visible or true
               && !config.boot.initrd.systemd.enable;
             neededForBootFs = catAttrs "mountPoint" (filter fsNeededForBoot (attrValues config.fileSystems));
-            neededForBootDirs = filter (dir: elem dir.dirPath neededForBootFs) directories;
+            # Compare normalised paths: mount points have no trailing
+            # slash, while dirPath keeps whatever the user wrote, and a
+            # mismatch silently skipped creating the directory.
+            neededForBootDirs = filter (dir: elem (concatPaths [ "/" dir.dirPath ]) neededForBootFs) directories;
             getDevice = fs:
               if fs.device != null then
                 fs.device
