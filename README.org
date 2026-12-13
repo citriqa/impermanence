@@ -321,9 +321,16 @@
       - ~hideMount~, whether to hide the bind mount from showing up
         as a mounted drive. Defaults to ~hideMounts~.
 
+      - ~createIfMissing~, whether to create the file in persistent
+        storage if it doesn't exist there yet. Defaults to
+        ~true~. Disable it for a file that something else must
+        create with specific contents or permissions; the file is
+        then mounted once it exists.
+
       The file is bind mounted to the target path. If it doesn't
-      exist in persistent storage yet, an empty file owned by the
-      owner of its parent directory is created there first
+      exist in persistent storage yet (and ~createIfMissing~ is
+      enabled), an empty file owned by the owner of its parent
+      directory is created there first
       (~/etc/machine-id~ is created as ~uninitialized~, which makes
       systemd generate an ID on first boot).
 
