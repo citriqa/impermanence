@@ -318,8 +318,21 @@
         exist. Available options are ~user~, ~group~ and ~mode~. See their
         definition in ~directories~ above.
 
-      If the file exists in persistent storage, it will be bind
-      mounted to the target path; otherwise it will be symlinked.
+      - ~hideMount~, whether to hide the bind mount from showing up
+        as a mounted drive. Defaults to ~hideMounts~.
+
+      The file is bind mounted to the target path. If it doesn't
+      exist in persistent storage yet, an empty file owned by the
+      owner of its parent directory is created there first
+      (~/etc/machine-id~ is created as ~uninitialized~, which makes
+      systemd generate an ID on first boot).
+
+      Files and directories alike are mounted by mount units, which
+      systemd orders after the mounts of their parent directories,
+      so a file inside a directory persisted elsewhere is mounted
+      after that directory. With systemd in stage 1, everything whose
+      parent directories and persistent storage are mounted there is
+      mounted there too, before NixOS activation runs.
 
     - ~users.talyz~ handles files and directories in ~talyz~'s home
       directory
@@ -336,6 +349,12 @@
 
     /Important note:/ Make sure your persistent volumes are marked with
     ~neededForBoot~, otherwise you will run into problems.
+
+    /Important note:/ The module requires systemd in stage 1
+    (~boot.initrd.systemd.enable~, the default since NixOS 26.05 and
+    the only stage 1 since 26.11): paths like ~/etc/machine-id~ must
+    be mounted before systemd starts on the real root, which only
+    the initrd's mount units do.
 
 *** home-manager
 
