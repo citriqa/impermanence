@@ -862,9 +862,25 @@ in
                 mkdir -p ${escapeShellArg mountPoint}
                 mount -t ${escapeShellArgs [ fs.fsType device mountPoint ]} ${optionsFlag}
               '';
-            mkDir = { persistentStoragePath, dirPath, ... }: ''
-              mkdir -p ${escapeShellArg (concatPaths [ "/persist-tmp-mnt" persistentStoragePath dirPath ])}
-            '';
+            # A directory created here is never revisited by
+            # create-directories.bash, which only applies its owner and
+            # mode to directories that don't exist yet. Without applying
+            # them here, such a directory stays root:root 0755 regardless
+            # of what was declared, e.g. a persisted home directory that
+            # its user can then no longer create files in. Existing
+            # directories keep the permissions they have.
+            # Names must be resolvable in the initrd; numeric IDs always are.
+            mkDir = { persistentStoragePath, dirPath, user, group, mode, ... }:
+              let
+                path = escapeShellArg (concatPaths [ "/persist-tmp-mnt" persistentStoragePath dirPath ]);
+              in
+              ''
+                if [ ! -d ${path} ]; then
+                  mkdir -p ${path}
+                  chmod ${escapeShellArg mode} ${path}
+                  chown ${escapeShellArg "${user}:${group}"} ${path}
+                fi
+              '';
             mkUnmount = fs: ''
               umount ${escapeShellArg (concatPaths [ "/persist-tmp-mnt" fs.mountPoint ])}
             '';
