@@ -276,6 +276,18 @@ in
                       as a mounted drive.
                     '';
                   };
+                  createIfMissing = mkOption {
+                    type = bool;
+                    default = true;
+                    example = false;
+                    description = ''
+                      Whether to create the file, empty, in persistent
+                      storage if it doesn't exist there yet. Disable
+                      it for a file that something else must create
+                      with specific contents or permissions; it is
+                      then mounted once it exists.
+                    '';
+                  };
                   parentDirectory =
                     commonOpts.options //
                     mapAttrs
@@ -805,7 +817,7 @@ in
               pkgs.writeShellScript "impermanence-run-create-files" ''
                 _status=0
                 trap "_status=1" ERR
-                ${concatMapStrings mkFile files}
+                ${concatMapStrings mkFile (filter (f: f.createIfMissing) files)}
                 exit $_status
               '';
           in
